@@ -52,3 +52,25 @@ def prepare(ref, cur):
             ref[c] = pd.to_numeric(ref[c].astype(str).str.strip(), errors="coerce")
             cur[c] = pd.to_numeric(cur[c].astype(str).str.strip(), errors="coerce")
     return ref, cur, notes
+
+
+SENTINEL_NUM = [0, -1, -999, 999, 9999]
+SENTINEL_STR = ["", "na", "n/a", "nan", "null", "none", "unknown", "?", "-"]
+
+
+def sentinel_jump(ref, cur):
+    """Return (value, increase) for the placeholder whose share rose the most."""
+    ref, cur = ref.dropna(), cur.dropna()
+    if len(ref) == 0 or len(cur) == 0:
+        return None, 0.0
+    if pd.api.types.is_numeric_dtype(ref) and pd.api.types.is_numeric_dtype(cur):
+        cands, norm = SENTINEL_NUM, (lambda s: s)
+    else:
+        cands, norm = SENTINEL_STR, (lambda s: s.astype(str).str.strip().str.lower())
+    rn, cn = norm(ref), norm(cur)
+    best = (None, 0.0)
+    for v in cands:
+        inc = float((cn == v).mean() - (rn == v).mean())
+        if inc > best[1]:
+            best = (v, inc)
+    return best
