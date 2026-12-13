@@ -74,3 +74,37 @@ def sentinel_jump(ref, cur):
         if inc > best[1]:
             best = (v, inc)
     return best
+
+
+def psi_numeric(ref, cur, bins=10):
+    ref = pd.to_numeric(ref, errors="coerce").dropna().to_numpy()
+    cur = pd.to_numeric(cur, errors="coerce").dropna().to_numpy()
+    if len(ref) == 0 or len(cur) == 0:
+        return np.nan
+    inner = np.unique(np.quantile(ref, np.linspace(0, 1, bins + 1))[1:-1])
+    if len(inner) == 0:
+        return np.nan
+    r = np.bincount(np.searchsorted(inner, ref, side="left"), minlength=len(inner) + 1) / len(ref)
+    c = np.bincount(np.searchsorted(inner, cur, side="left"), minlength=len(inner) + 1) / len(cur)
+    r, c = np.clip(r, 1e-4, None), np.clip(c, 1e-4, None)
+    return float(np.sum((c - r) * np.log(c / r)))
+
+
+def ks_numeric(ref, cur):
+    r = pd.to_numeric(ref, errors="coerce").dropna()
+    k = pd.to_numeric(cur, errors="coerce").dropna()
+    if len(r) == 0 or len(k) == 0:
+        return np.nan
+    return float(stats.ks_2samp(r, k).statistic)
+
+
+def scale_hint(ref, cur):
+    """If the median jumped by a big factor, hint at a unit change."""
+    r, k = ref.dropna(), cur.dropna()
+    if len(r) == 0 or len(k) == 0:
+        return None
+    rm, km = r.median(), k.median()
+    if rm == 0 or km == 0:
+        return None
+    ratio = km / rm
+    return ratio if (ratio > 1.5 or 0 < ratio < 0.67) else None
