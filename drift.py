@@ -108,3 +108,83 @@ def scale_hint(ref, cur):
         return None
     ratio = km / rm
     return ratio if (ratio > 1.5 or 0 < ratio < 0.67) else None
+
+
+CFG = {
+    "miss_med": 0.05, "miss_high": 0.15,   # rise in share of missing values
+    "sent_med": 0.05, "sent_high": 0.15,   # rise in share of one placeholder value
+    "psi_med": 0.10,  "psi_high": 0.25,    # Population Stability Index
+    "tvd_med": 0.10,  "tvd_high": 0.20,    # total variation distance (categories)
+    "min_rows": 30,
+}
+
+
+def categorical_drift(ref, cur):
+    ref, cur = ref.dropna().astype(str), cur.dropna().astype(str)
+    if len(ref) == 0 or len(cur) == 0:
+        return {"tvd": np.nan, "new": [], "gone": [], "new_share": 0.0, "gone_share": 0.0}
+    cats = sorted(set(ref) | set(cur))
+    r = ref.value_counts(normalize=True).reindex(cats, fill_value=0).to_numpy()
+    c = cur.value_counts(normalize=True).reindex(cats, fill_value=0).to_numpy()
+    new, gone = set(cur) - set(ref), set(ref) - set(cur)
+    return {"tvd": float(0.5 * np.abs(r - c).sum()),
+            "new": sorted(new), "gone": sorted(gone),
+            "new_share": float(cur.isin(new).mean()),
+            "gone_share": float(ref.isin(gone).mean())}
+
+
+def build_report(ref, cur, cfg=None):
+    cfg = {**CFG, **(cfg or {})}
+    ref, cur, notes = prepare(ref, cur)
+    rows = []
+    for col in [c for c in ref.columns if c in cur.columns]:
+        r, k = ref[col], cur[col]
+        issues = []                      # (level, text): 1 = medium, 2 = high
+        psi = ks = tvd = miss = np.nan
+        if col in notes:
+            issues.append(notes[col])
+        if len(r) < cfg["min_rows"] or len(k) < cfg["min_rows"]:
+            issues.append((1, "too few rows to judge reliably"))
+
+        r_num = pd.api.types.is_numeric_dtype(r)
+        k_num = pd.api.types.is_numeric_dtype(k)
+        if r_num != k_num:
+            issues.append((2, f"type changed ({r.dtype} -> {k.dtype})"))
+        else:
+            miss = float(k.isna().mean() - r.isna().mean())
+            if miss > cfg["miss_med"]:
+                issues.append((2 if miss > cfg["miss_high"] else 1,
+                               f"missing values up by {miss:.0%}"))
+            val, inc = sentinel_jump(r, k)
+            if inc > cfg["sent_med"]:
+                issues.append((2 if inc > cfg["sent_high"] else 1,
+                               f"{val!r} jumped by {inc:.0%} (possible placeholder value)"))
+            if r_num and r.nunique() > 10:
+                psi, ks = psi_numeric(r, k), ks_numeric(r, k)
+                if psi == psi and psi > cfg["psi_med"]:
+                    text = f"distribution shifted (PSI={psi:.2f})"
+                    hint = scale_hint(r, k)
+                    if hint:
+                        text += f"; median changed x{hint:.2f}, check for a unit or currency change"
+                    issues.append((2 if psi > cfg["psi_high"] else 1, text))
+            elif r.nunique() <= 50:
+                d = categorical_drift(r, k)
+                tvd = d["tvd"]
+                if tvd == tvd and tvd > cfg["tvd_med"]:
+                    issues.append((2 if tvd > cfg["tvd_high"] else 1,
+                                   f"category mix changed (TVD={tvd:.2f})"))
+                if d["new"] and d["new_share"] > 0.01:
+                    issues.append((1, f"new categories {d['new'][:3]} cover {d['new_share']:.0%} of rows"))
+                if d["gone"] and d["gone_share"] > 0.01:
+                    issues.append((1, f"categories disappeared {d['gone'][:3]}"))
+            else:
+                issues.append((0, "high-cardinality column; distribution checks skipped"))
+
+        sev = max([lv for lv, _ in issues], default=0)
+        why = "; ".join(t for _, t in sorted(issues, key=lambda x: -x[0])) or "no issue found"
+        rows.append({"column": col, "severity": ["ok", "medium", "high"][sev], "why": why,
+                     "psi": psi, "ks": ks, "tvd": tvd, "missing_change": miss})
+    out = pd.DataFrame(rows)
+    out[["psi", "ks", "tvd", "missing_change"]] = out[["psi", "ks", "tvd", "missing_change"]].round(4)
+    order = {"high": 0, "medium": 1, "ok": 2}
+    return out.sort_values("severity", key=lambda s: s.map(order), kind="stable").reset_index(drop=True)
